@@ -9,7 +9,7 @@ import { timingSafeEqual } from "node:crypto";
 const PORT = Number(process.env.PORT || 8787);
 const OPENAI_API_KEY = process.env.OPENAI_API_KEY || "";
 const LBC_API_KEY = process.env.LBC_API_KEY || "";
-const FAL_KEY = process.env.FAL_KEY || "";
+const FAL_KEY = (process.env.FAL_KEY || "").trim(); // pasted secrets often carry spaces/newlines
 // Video generation via fal.ai (bypasses Base44 integration credits).
 // Default Veo 3.1 Lite: 4/6/8s clips, 16:9 or 9:16, 720p ~$0.03/s silent,
 // ~$0.05/s with audio (fal pricing, verified 2026-12-22).
@@ -105,6 +105,13 @@ async function falFetch(url, options = {}) {
   return { res, data };
 }
 
+function falDetail(data) {
+  let d = data?.detail ?? data?.error ?? data?.message ?? "";
+  if (Array.isArray(d)) d = d[0]?.msg || JSON.stringify(d[0] || "");
+  if (d && typeof d === "object") d = d.message || d.msg || JSON.stringify(d);
+  return String(d || "").replace(/(key|token|secret|authorization)[^\s]*/gi, "$1=[redacted]").slice(0, 300);
+}
+
 function videoNotConfigured(res) {
   return json(res, 503, {
     ok: false,
@@ -198,7 +205,8 @@ const server = http.createServer(async (req, res) => {
       if (!upstream.ok || !data.request_id) {
         return json(res, upstream.ok ? 502 : upstream.status, {
           ok: false,
-          error: data.detail?.[0]?.msg || data.detail || data.error || "video submit failed",
+          upstream_status: upstream.status,
+          error: falDetail(data) || "video submit failed",
         });
       }
       return json(res, 202, { ok: true, request_id: data.request_id, status: "IN_QUEUE", model: VIDEO_MODEL, duration_seconds: duration, aspect_ratio: aspect });
@@ -216,7 +224,7 @@ const server = http.createServer(async (req, res) => {
     try {
       const { res: upstream, data } = await falFetch(`${base}/${encodeURIComponent(requestId)}/status`);
       if (!upstream.ok) {
-        return json(res, upstream.status, { ok: false, error: data.detail || data.error || "video status failed" });
+        return json(res, upstream.status, { ok: false, upstream_status: upstream.status, error: falDetail(data) || "video status failed" });
       }
       const status = String(data.status || "IN_PROGRESS").toUpperCase();
       if (status !== "COMPLETED") {
@@ -225,13 +233,13 @@ const server = http.createServer(async (req, res) => {
           ok: !failed,
           request_id: requestId,
           status: failed ? "FAILED" : status,
-          ...(failed ? { error: data.error || data.detail || "video generation failed" } : {}),
+          ...(failed ? { error: falDetail(data) || "video generation failed" } : {}),
           ...(typeof data.queue_position === "number" ? { queue_position: data.queue_position } : {}),
         });
       }
       const { res: resultRes, data: result } = await falFetch(`${base}/${encodeURIComponent(requestId)}`);
       if (!resultRes.ok) {
-        return json(res, resultRes.status, { ok: false, request_id: requestId, status: "FAILED", error: result.detail || result.error || "video result failed" });
+        return json(res, resultRes.status, { ok: false, upstream_status: resultRes.status, request_id: requestId, status: "FAILED", error: falDetail(result) || "video result failed" });
       }
       const videoUrl = result.video?.url || result.video_url || result.url || null;
       if (!videoUrl) return json(res, 502, { ok: false, request_id: requestId, status: "FAILED", error: "video result had no video url" });
