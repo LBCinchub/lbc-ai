@@ -1,0 +1,42 @@
+# LBC AI API
+
+One server-side API for the OpenAI models available to LBC.
+
+The OpenAI key stays on the server. Do not put it in `lbc-ai`'s static page,
+in `lumina-ai`'s Vite frontend, or in any GitHub file. Deploy this folder as
+its own Node service and set the secrets in the hosting provider.
+
+## Best-version routing
+
+| Tier | Model | Use |
+| --- | --- | --- |
+| `best` | `gpt-6.3-astra` | Highest-quality answers and code |
+| `balanced` | `gpt-6.2-sol` | Everyday app traffic |
+| `fast` (default) | `gpt-6-luna` | Cheap, quick replies; preserves credit |
+| `code` | `gpt-6.3-astra` | Code generation and review |
+| `image` | `gpt-image-2.6-flare` | Catalogued for the image endpoint |
+| `realtime` | `gpt-realtime-2.1` | Catalogued for voice/realtime |
+| `embedding` | `text-embedding-3-large` | Catalogued for search/RAG |
+| `transcribe` | `gpt-transcribe` | Catalogued for speech-to-text |
+| `tts` | `gpt-4o-mini-tts` | Catalogued for text-to-speech |
+
+Callers may pass an explicit `model` instead of a tier for text requests.
+
+## Run
+
+```bash
+cp .env.example .env # then fill secrets locally, never commit .env
+node --env-file=.env server.mjs
+```
+
+## Call
+
+```bash
+curl https://YOUR-API-DOMAIN/v1/chat \
+  -H "Authorization: Bearer $LBC_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"tier":"fast","input":"Hello from LBC AI"}'
+```
+
+Endpoints: `GET /health`, `GET /v1/models`, `POST /v1/chat`, `POST /v1/responses`.
+The chat endpoints require the LBC bearer key and fail closed without it.

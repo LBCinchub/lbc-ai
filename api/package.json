@@ -1,0 +1,1 @@
+{"engines":{"node":">=20"},"name":"lbc-ai-api","private":true,"scripts":{"check":"node --check server.mjs","start":"node server.mjs"},"type":"module","version":"1.0.0"}
