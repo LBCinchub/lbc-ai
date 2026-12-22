@@ -132,7 +132,7 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, "http://localhost");
 
   if (req.method === "GET" && url.pathname === "/health") {
-    return json(res, 200, { ok: true, service: "lbc-ai-api", default_model: TIERS.fast });
+    return json(res, 200, { ok: true, service: "lbc-ai-api", default_model: TIERS.fast, fal_key_len: FAL_KEY.length, fal_key_colon: FAL_KEY.includes(":") });
   }
 
   if (!authorized(req)) return json(res, 401, { error: "unauthorized" });
