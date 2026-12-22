@@ -9,6 +9,11 @@ import { timingSafeEqual } from "node:crypto";
 const PORT = Number(process.env.PORT || 8787);
 const OPENAI_API_KEY = process.env.OPENAI_API_KEY || "";
 const LBC_API_KEY = process.env.LBC_API_KEY || "";
+const FAL_KEY = process.env.FAL_KEY || "";
+// Video generation via fal.ai (bypasses Base44 integration credits).
+// Default Veo 3.1 Lite: 4/6/8s clips, 16:9 or 9:16, 720p ~$0.03/s silent,
+// ~$0.05/s with audio (fal pricing, verified 2026-12-22).
+const VIDEO_MODEL = (process.env.VIDEO_MODEL || "fal-ai/veo3.1/lite").trim();
 const ALLOWED_ORIGINS = new Set(
   (process.env.ALLOWED_ORIGINS || "").split(",").map((s) => s.trim()).filter(Boolean),
 );
@@ -73,6 +78,41 @@ function extractText(response) {
   return parts.join("");
 }
 
+
+// --- fal.ai video (queue API) ---
+// Submit: POST https://queue.fal.run/{model}  Authorization: Key $FAL_KEY
+// Poll:   GET  https://queue.fal.run/{owner}/{app}/requests/{id}/status
+// Result: GET  https://queue.fal.run/{owner}/{app}/requests/{id}
+// Note: status/result URLs use only the first two model segments
+// (fal-ai/veo3.1), not the full endpoint path (fal-ai/veo3.1/lite).
+const VIDEO_MODEL_RE = /^[a-z0-9][a-z0-9_.-]*(\/[a-z0-9][a-z0-9_.-]*)+$/i;
+const REQUEST_ID_RE = /^[A-Za-z0-9_-]{8,128}$/;
+
+function falQueueBase() {
+  // Server-side construction only — never fetch a caller-supplied URL.
+  if (!VIDEO_MODEL_RE.test(VIDEO_MODEL)) return null;
+  const [owner, app] = VIDEO_MODEL.split("/");
+  return `https://queue.fal.run/${owner}/${app}/requests`;
+}
+
+async function falFetch(url, options = {}) {
+  const res = await fetch(url, {
+    ...options,
+    headers: { authorization: `Key ${FAL_KEY}`, "content-type": "application/json", ...(options.headers || {}) },
+    signal: AbortSignal.timeout(30000),
+  });
+  const data = await res.json().catch(() => ({}));
+  return { res, data };
+}
+
+function videoNotConfigured(res) {
+  return json(res, 503, {
+    ok: false,
+    error: "video_not_configured",
+    message: "Video API not set up yet: FAL_KEY is missing in this deployment's environment variables. Add it in Vercel (Production) and redeploy.",
+  });
+}
+
 const server = http.createServer(async (req, res) => {
   const origin = req.headers.origin;
   if (origin && ALLOWED_ORIGINS.has(origin)) {
@@ -131,6 +171,73 @@ const server = http.createServer(async (req, res) => {
       });
     } catch (error) {
       return json(res, 400, { error: error.message });
+    }
+  }
+
+
+  if (req.method === "POST" && url.pathname === "/v1/video") {
+    if (!FAL_KEY) return videoNotConfigured(res);
+    if (!VIDEO_MODEL_RE.test(VIDEO_MODEL)) return json(res, 500, { ok: false, error: "VIDEO_MODEL is invalid" });
+    try {
+      const body = await readJson(req);
+      const prompt = String(body.prompt || "").trim().slice(0, 4000);
+      if (!prompt) return json(res, 400, { ok: false, error: "prompt is required" });
+      const rawDuration = Math.round(Number(body.duration_seconds ?? body.duration ?? 8));
+      const duration = [4, 6, 8].includes(rawDuration) ? rawDuration : rawDuration <= 4 ? 4 : rawDuration <= 6 ? 6 : 8;
+      const aspect = body.aspect_ratio === "9:16" ? "9:16" : "16:9";
+      const { res: upstream, data } = await falFetch(`https://queue.fal.run/${VIDEO_MODEL}`, {
+        method: "POST",
+        body: JSON.stringify({
+          prompt,
+          duration: `${duration}s`,
+          aspect_ratio: aspect,
+          resolution: "720p",
+          generate_audio: body.audio !== false,
+        }),
+      });
+      if (!upstream.ok || !data.request_id) {
+        return json(res, upstream.ok ? 502 : upstream.status, {
+          ok: false,
+          error: data.detail?.[0]?.msg || data.detail || data.error || "video submit failed",
+        });
+      }
+      return json(res, 202, { ok: true, request_id: data.request_id, status: "IN_QUEUE", model: VIDEO_MODEL, duration_seconds: duration, aspect_ratio: aspect });
+    } catch (error) {
+      return json(res, 502, { ok: false, error: error.message || "video submit failed" });
+    }
+  }
+
+  if (req.method === "GET" && url.pathname === "/v1/video/status") {
+    if (!FAL_KEY) return videoNotConfigured(res);
+    const requestId = url.searchParams.get("request_id") || "";
+    if (!REQUEST_ID_RE.test(requestId)) return json(res, 400, { ok: false, error: "valid request_id is required" });
+    const base = falQueueBase();
+    if (!base) return json(res, 500, { ok: false, error: "VIDEO_MODEL is invalid" });
+    try {
+      const { res: upstream, data } = await falFetch(`${base}/${encodeURIComponent(requestId)}/status`);
+      if (!upstream.ok) {
+        return json(res, upstream.status, { ok: false, error: data.detail || data.error || "video status failed" });
+      }
+      const status = String(data.status || "IN_PROGRESS").toUpperCase();
+      if (status !== "COMPLETED") {
+        const failed = status === "FAILED" || status === "ERROR";
+        return json(res, 200, {
+          ok: !failed,
+          request_id: requestId,
+          status: failed ? "FAILED" : status,
+          ...(failed ? { error: data.error || data.detail || "video generation failed" } : {}),
+          ...(typeof data.queue_position === "number" ? { queue_position: data.queue_position } : {}),
+        });
+      }
+      const { res: resultRes, data: result } = await falFetch(`${base}/${encodeURIComponent(requestId)}`);
+      if (!resultRes.ok) {
+        return json(res, resultRes.status, { ok: false, request_id: requestId, status: "FAILED", error: result.detail || result.error || "video result failed" });
+      }
+      const videoUrl = result.video?.url || result.video_url || result.url || null;
+      if (!videoUrl) return json(res, 502, { ok: false, request_id: requestId, status: "FAILED", error: "video result had no video url" });
+      return json(res, 200, { ok: true, request_id: requestId, status: "COMPLETED", video_url: videoUrl, model: VIDEO_MODEL });
+    } catch (error) {
+      return json(res, 502, { ok: false, error: error.message || "video status failed" });
     }
   }
 
