@@ -137,6 +137,4 @@ const server = http.createServer(async (req, res) => {
   return json(res, 404, { error: "not found" });
 });
 
-if (import.meta.url === `file://${process.argv[1]}`) {
-  server.listen(PORT, () => console.log(`lbc-ai-api listening on ${PORT}`));
-}
+server.listen(PORT, () => console.log(`lbc-ai-api listening on ${PORT}`));
