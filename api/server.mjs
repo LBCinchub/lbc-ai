@@ -9,7 +9,7 @@ import { timingSafeEqual } from "node:crypto";
 const PORT = Number(process.env.PORT || 8787);
 const OPENAI_API_KEY = process.env.OPENAI_API_KEY || "";
 const LBC_API_KEY = process.env.LBC_API_KEY || "";
-const FAL_KEY = (process.env.FAL_KEY || "").trim(); // pasted secrets often carry spaces/newlines
+const FAL_KEY = (process.env.FAL_KEY || "").replace(/\s+/g, ""); // pasted secrets may contain spaces/line breaks
 // Video generation via fal.ai (bypasses Base44 integration credits).
 // Default Veo 3.1 Lite: 4/6/8s clips, 16:9 or 9:16, 720p ~$0.03/s silent,
 // ~$0.05/s with audio (fal pricing, verified 2026-12-22).
