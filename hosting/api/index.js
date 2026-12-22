@@ -2,7 +2,7 @@
 // <slug>.lbchub.site  OR  lbc-host.vercel.app/s/<slug>
 // Fetches html from Base44 getPublishedSite (public, html/title only).
 const FUNCTION_URL = process.env.PUBLISHED_SITE_URL || 'https://lbchub.site/functions/getPublishedSite';
-const RESERVED = new Set(['www','api','app','admin','lbchub','mail','lbc-host']);
+const RESERVED = new Set(['www','api','app','admin','lbchub','mail','lbchub-host']);
 
 export function slugFromRequest(host, pathname) {
   const m = pathname.match(/^\/s\/([a-z0-9-]{3,32})\/?$/);

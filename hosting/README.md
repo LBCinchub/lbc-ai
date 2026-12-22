@@ -3,7 +3,7 @@
 Serves sites published from LBC AI (lbchub.site Build → Publish).
 
 - `https://<slug>.lbchub.site` (after wildcard DNS, below)
-- `https://lbc-host.vercel.app/s/<slug>` (works immediately)
+- `https://lbc-host-sandy.vercel.app/s/<slug>` (works immediately)
 
 Flow: hosting handler reads subdomain or `/s/<slug>`, POSTs `{slug}` to
 `https://lbchub.site/functions/getPublishedSite`, serves returned html with
