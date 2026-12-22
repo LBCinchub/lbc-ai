@@ -137,4 +137,8 @@ const server = http.createServer(async (req, res) => {
   return json(res, 404, { error: "not found" });
 });
 
-server.listen(PORT, () => console.log(`lbc-ai-api listening on ${PORT}`));
+export default server;
+
+if (!process.env.VERCEL) {
+  server.listen(PORT, () => console.log(`lbc-ai-api listening on ${PORT}`));
+}
