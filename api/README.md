@@ -39,7 +39,8 @@ curl https://YOUR-API-DOMAIN/v1/chat \
 ```
 
 Endpoints: `GET /health`, `GET /v1/models`, `POST /v1/chat`, `POST /v1/responses`,
-`POST /v1/video`, `GET /v1/video/status?request_id=...`.
+`POST /v1/video`, `GET /v1/video/status?request_id=...`, `POST /v1/tts`,
+`POST /v1/transcribe`.
 
 ## Video (fal.ai)
 
@@ -64,4 +65,26 @@ curl "https://YOUR-API-DOMAIN/v1/video/status?request_id=REQUEST_ID" \
 
 Longer videos are built scene by scene by the caller (e.g. LBC Studio:
 15 x 8s scenes = 2 minutes).
-The chat endpoints require the LBC bearer key and fail closed without it.
+## Voice (OpenAI)
+
+Uses the same server-side `OPENAI_API_KEY`; no extra secret needed.
+
+```bash
+# Text-to-speech (gpt-4o-mini-tts). text <= 4000 chars; voice defaults to
+# nova (alloy, ash, ballad, coral, echo, fable, nova, onyx, sage, shimmer,
+# verse); instructions optional.
+curl https://YOUR-API-DOMAIN/v1/tts \
+  -H "Authorization: Bearer $LBC_API_KEY" -H "Content-Type: application/json" \
+  -d '{"text":"Hello from LBC AI","voice":"nova"}'
+# -> {"audio_base64":"...","format":"mp3","voice":"nova","model":"gpt-4o-mini-tts"}
+
+# Speech-to-text (gpt-transcribe). audio_base64 <= ~10MB decoded;
+# filename/mime/language optional (defaults audio.webm / audio/webm).
+curl https://YOUR-API-DOMAIN/v1/transcribe \
+  -H "Authorization: Bearer $LBC_API_KEY" -H "Content-Type: application/json" \
+  -d '{"audio_base64":"...","filename":"clip.webm","mime":"audio/webm","language":"en"}'
+# -> {"text":"...","model":"gpt-transcribe"}
+```
+
+All endpoints except `GET /health` require the LBC bearer key and fail
+closed without it.

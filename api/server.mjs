@@ -58,14 +58,27 @@ function rateLimited(req) {
   return recent.length > 60;
 }
 
-async function readJson(req) {
+async function readJson(req, maxBytes = 1_000_000) {
   let raw = "";
   for await (const chunk of req) {
     raw += chunk;
-    if (raw.length > 1_000_000) throw new Error("request too large");
+    if (raw.length > maxBytes) throw new Error("request too large");
   }
   return raw ? JSON.parse(raw) : {};
 }
+
+// Sanitized upstream error: never echo keys/tokens back to callers or logs.
+function upstreamError(data, fallback) {
+  const msg = data?.error?.message || data?.message || fallback;
+  return String(msg)
+    .replace(/sk-[A-Za-z0-9_-]+/g, "[redacted]")
+    .replace(/(key|token|secret|authorization)[^\s]*/gi, "$1=[redacted]")
+    .slice(0, 300);
+}
+
+const TTS_VOICES = new Set(["alloy", "ash", "ballad", "coral", "echo", "fable", "nova", "onyx", "sage", "shimmer", "verse"]);
+const MAX_AUDIO_BYTES = 10 * 1024 * 1024; // ~10MB decoded
+const MIME_EXT = { "audio/webm": "webm", "audio/mpeg": "mp3", "audio/mp3": "mp3", "audio/wav": "wav", "audio/x-wav": "wav", "audio/mp4": "m4a", "audio/x-m4a": "m4a", "audio/ogg": "ogg", "audio/flac": "flac" };
 
 function extractText(response) {
   if (typeof response.output_text === "string") return response.output_text;
@@ -246,6 +259,89 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { ok: true, request_id: requestId, status: "COMPLETED", video_url: videoUrl, model: VIDEO_MODEL });
     } catch (error) {
       return json(res, 502, { ok: false, error: error.message || "video status failed" });
+    }
+  }
+
+  if (req.method === "POST" && url.pathname === "/v1/tts") {
+    if (!OPENAI_API_KEY) return json(res, 500, { error: "OPENAI_API_KEY is not configured on the server" });
+    try {
+      const body = await readJson(req);
+      const text = typeof body.text === "string" ? body.text.trim() : "";
+      if (!text) return json(res, 400, { error: "text is required" });
+      if (text.length > 4000) return json(res, 400, { error: "text must be at most 4000 characters" });
+      const voice = body.voice === undefined || body.voice === null || body.voice === "" ? "nova" : String(body.voice).toLowerCase();
+      if (!TTS_VOICES.has(voice)) return json(res, 400, { error: `voice must be one of: ${[...TTS_VOICES].join(", ")}` });
+      if (body.instructions !== undefined && typeof body.instructions !== "string") {
+        return json(res, 400, { error: "instructions must be a string" });
+      }
+      const instructions = typeof body.instructions === "string" ? body.instructions.trim().slice(0, 4000) : "";
+      const upstream = await fetch("https://api.openai.com/v1/audio/speech", {
+        method: "POST",
+        headers: { authorization: `Bearer ${OPENAI_API_KEY}`, "content-type": "application/json" },
+        body: JSON.stringify({
+          model: TIERS.tts,
+          input: text,
+          voice,
+          response_format: "mp3",
+          ...(instructions ? { instructions } : {}),
+        }),
+        signal: AbortSignal.timeout(60000),
+      });
+      if (!upstream.ok) {
+        const data = await upstream.json().catch(() => ({}));
+        return json(res, upstream.status, { error: upstreamError(data, "text-to-speech request failed") });
+      }
+      const audio = Buffer.from(await upstream.arrayBuffer());
+      if (!audio.length) return json(res, 502, { error: "text-to-speech returned no audio" });
+      return json(res, 200, { audio_base64: audio.toString("base64"), format: "mp3", voice, model: TIERS.tts });
+    } catch (error) {
+      const tooLarge = error.message === "request too large";
+      return json(res, tooLarge ? 413 : 502, { error: tooLarge ? "request too large" : upstreamError(null, "text-to-speech request failed") });
+    }
+  }
+
+  if (req.method === "POST" && url.pathname === "/v1/transcribe") {
+    if (!OPENAI_API_KEY) return json(res, 500, { error: "OPENAI_API_KEY is not configured on the server" });
+    try {
+      // 10MB decoded audio is ~13.4MB of base64, plus JSON overhead.
+      const body = await readJson(req, 15_000_000);
+      if (typeof body.audio_base64 !== "string" || !body.audio_base64.trim()) {
+        return json(res, 400, { error: "audio_base64 is required" });
+      }
+      const b64 = body.audio_base64.trim().replace(/^data:[^;,]+;base64,/i, "").replace(/\s+/g, "");
+      if (!/^[A-Za-z0-9+/]+={0,2}$/.test(b64)) return json(res, 400, { error: "audio_base64 is not valid base64" });
+      const audio = Buffer.from(b64, "base64");
+      if (!audio.length) return json(res, 400, { error: "audio_base64 decoded to empty audio" });
+      if (audio.length > MAX_AUDIO_BYTES) return json(res, 413, { error: "audio must be at most 10MB" });
+      const mime = typeof body.mime === "string" && /^[a-z]+\/[a-z0-9.+-]+$/i.test(body.mime.trim())
+        ? body.mime.trim().toLowerCase().split(";")[0] : "audio/webm";
+      let filename = typeof body.filename === "string" ? body.filename.split(/[\\/]/).pop().trim().slice(0, 128) : "";
+      if (!filename) filename = `audio.${MIME_EXT[mime] || "webm"}`;
+      else if (!/\.[a-z0-9]{2,5}$/i.test(filename)) filename = `${filename}.${MIME_EXT[mime] || "webm"}`;
+      let language;
+      if (body.language !== undefined && body.language !== null && body.language !== "") {
+        if (typeof body.language !== "string" || !/^[a-z]{2,3}(-[a-z]{2,})?$/i.test(body.language.trim())) {
+          return json(res, 400, { error: "language must be a code like \"en\"" });
+        }
+        language = body.language.trim().toLowerCase();
+      }
+      const form = new FormData();
+      form.append("file", new Blob([audio], { type: mime }), filename);
+      form.append("model", TIERS.transcribe);
+      if (language) form.append("language", language);
+      const upstream = await fetch("https://api.openai.com/v1/audio/transcriptions", {
+        method: "POST",
+        headers: { authorization: `Bearer ${OPENAI_API_KEY}` },
+        body: form,
+        signal: AbortSignal.timeout(120000),
+      });
+      const data = await upstream.json().catch(() => ({}));
+      if (!upstream.ok) return json(res, upstream.status, { error: upstreamError(data, "transcription request failed") });
+      if (typeof data.text !== "string") return json(res, 502, { error: "transcription returned no text" });
+      return json(res, 200, { text: data.text, model: TIERS.transcribe });
+    } catch (error) {
+      const tooLarge = error.message === "request too large";
+      return json(res, tooLarge ? 413 : 502, { error: tooLarge ? "request too large" : upstreamError(null, "transcription request failed") });
     }
   }
 
