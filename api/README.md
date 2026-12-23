@@ -72,7 +72,12 @@ Uses the same server-side `OPENAI_API_KEY`; no extra secret needed.
 ```bash
 # Text-to-speech (gpt-4o-mini-tts). text <= 4000 chars; voice defaults to
 # nova (alloy, ash, ballad, coral, echo, fable, nova, onyx, sage, shimmer,
-# verse); instructions optional.
+# verse). Every request automatically gets human-sounding delivery direction
+# (warm, natural conversation, human pauses/breathing, emotion matching the
+# content, natural pace variation, per-voice character tuning), so callers
+# don't need to pass instructions. If instructions are passed, they are
+# appended after that human base as additional direction (merged text capped
+# at 4000 chars) rather than replacing it.
 curl https://YOUR-API-DOMAIN/v1/tts \
   -H "Authorization: Bearer $LBC_API_KEY" -H "Content-Type: application/json" \
   -d '{"text":"Hello from LBC AI","voice":"nova"}'
