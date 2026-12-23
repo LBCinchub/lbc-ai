@@ -175,6 +175,56 @@ function videoNotConfigured(res) {
   });
 }
 
+const IMAGE_SIZES = new Set(["1024x1024", "1024x1536", "1536x1024", "auto"]);
+const IMAGE_QUALITIES = new Set(["low", "medium", "high", "auto"]);
+const IMAGE_FALLBACK_MODEL = "gpt-image-1";
+const MAX_REFERENCE_BYTES = 8 * 1024 * 1024;
+const IMAGE_MIME_EXT = { "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp" };
+
+// Image generation/edit via OpenAI (bypasses Base44 GenerateImage credits).
+// Primary model is the catalogued TIERS.image; if that model is rejected as
+// unknown/unavailable, retry once with gpt-image-1. Reference photo goes to
+// images/edits as multipart; text-only goes to images/generations.
+async function openAiImage({ prompt, size, quality, reference }) {
+  const models = [TIERS.image, IMAGE_FALLBACK_MODEL].filter((m, i, a) => a.indexOf(m) === i);
+  let last = null;
+  for (const model of models) {
+    let upstream;
+    if (reference) {
+      const form = new FormData();
+      form.append("image", new Blob([reference.bytes], { type: reference.mime }), `reference.${IMAGE_MIME_EXT[reference.mime]}`);
+      form.append("model", model);
+      form.append("prompt", prompt);
+      form.append("size", size);
+      form.append("quality", quality);
+      form.append("output_format", "png");
+      upstream = await fetch("https://api.openai.com/v1/images/edits", {
+        method: "POST",
+        headers: { authorization: `Bearer ${OPENAI_API_KEY}` },
+        body: form,
+        signal: AbortSignal.timeout(180000),
+      });
+    } else {
+      upstream = await fetch("https://api.openai.com/v1/images/generations", {
+        method: "POST",
+        headers: { authorization: `Bearer ${OPENAI_API_KEY}`, "content-type": "application/json" },
+        body: JSON.stringify({ model, prompt, size, quality, n: 1, output_format: "png" }),
+        signal: AbortSignal.timeout(180000),
+      });
+    }
+    const data = await upstream.json().catch(() => ({}));
+    if (upstream.ok) {
+      const b64 = data?.data?.[0]?.b64_json;
+      if (typeof b64 === "string" && b64) return { image_base64: b64, model };
+      return { errorStatus: 502, error: "image generation returned no image" };
+    }
+    last = { errorStatus: upstream.status, error: upstreamError(data, "image generation failed") };
+    const modelRejected = upstream.status === 404 || /model/i.test(last.error);
+    if (!modelRejected) return last;
+  }
+  return last || { errorStatus: 502, error: "image generation failed" };
+}
+
 const server = http.createServer(async (req, res) => {
   const origin = req.headers.origin;
   if (origin && ALLOWED_ORIGINS.has(origin)) {
@@ -384,6 +434,38 @@ const server = http.createServer(async (req, res) => {
     } catch (error) {
       const tooLarge = error.message === "request too large";
       return json(res, tooLarge ? 413 : 502, { error: tooLarge ? "request too large" : upstreamError(null, "transcription request failed") });
+    }
+  }
+
+  if (req.method === "POST" && url.pathname === "/v1/image") {
+    if (!OPENAI_API_KEY) return json(res, 500, { error: "OPENAI_API_KEY is not configured on the server" });
+    try {
+      const body = await readJson(req, 15_000_000);
+      const prompt = typeof body.prompt === "string" ? body.prompt.trim() : "";
+      if (!prompt) return json(res, 400, { error: "prompt is required" });
+      if (prompt.length > 4000) return json(res, 400, { error: "prompt must be at most 4000 characters" });
+      const size = body.size === undefined || body.size === null || body.size === "" ? "1024x1024" : String(body.size);
+      if (!IMAGE_SIZES.has(size)) return json(res, 400, { error: `size must be one of: ${[...IMAGE_SIZES].join(", ")}` });
+      const quality = body.quality === undefined || body.quality === null || body.quality === "" ? "medium" : String(body.quality).toLowerCase();
+      if (!IMAGE_QUALITIES.has(quality)) return json(res, 400, { error: `quality must be one of: ${[...IMAGE_QUALITIES].join(", ")}` });
+      let reference = null;
+      if (body.reference_image_base64 !== undefined && body.reference_image_base64 !== null && body.reference_image_base64 !== "") {
+        if (typeof body.reference_image_base64 !== "string") return json(res, 400, { error: "reference_image_base64 must be a string" });
+        const b64 = body.reference_image_base64.trim().replace(/^data:[^;,]+;base64,/i, "").replace(/\s+/g, "");
+        if (!/^[A-Za-z0-9+/]+={0,2}$/.test(b64)) return json(res, 400, { error: "reference_image_base64 is not valid base64" });
+        const bytes = Buffer.from(b64, "base64");
+        if (!bytes.length) return json(res, 400, { error: "reference_image_base64 decoded to empty image" });
+        if (bytes.length > MAX_REFERENCE_BYTES) return json(res, 413, { error: "reference image must be at most 8MB" });
+        const mime = typeof body.reference_mime === "string" ? body.reference_mime.trim().toLowerCase().split(";")[0] : "image/png";
+        if (!IMAGE_MIME_EXT[mime]) return json(res, 400, { error: "reference_mime must be image/png, image/jpeg, or image/webp" });
+        reference = { bytes, mime };
+      }
+      const out = await openAiImage({ prompt, size, quality, reference });
+      if (out.error) return json(res, out.errorStatus || 502, { error: out.error });
+      return json(res, 200, { image_base64: out.image_base64, format: "png", model: out.model, size });
+    } catch (error) {
+      const tooLarge = error.message === "request too large";
+      return json(res, tooLarge ? 413 : 502, { error: tooLarge ? "request too large" : upstreamError(null, "image generation failed") });
     }
   }
 
