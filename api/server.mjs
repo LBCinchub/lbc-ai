@@ -77,6 +77,48 @@ function upstreamError(data, fallback) {
 }
 
 const TTS_VOICES = new Set(["alloy", "ash", "ballad", "coral", "echo", "fable", "nova", "onyx", "sage", "shimmer", "verse"]);
+
+// Human-sounding TTS direction, sent on every /v1/tts request so callers get a
+// natural voice without having to write their own instructions. Caller-supplied
+// `instructions` are appended after this base (see buildTtsInstructions), so a
+// caller can steer tone/style without losing the human delivery.
+const HUMAN_TTS_BASE =
+  "Speak like a real person in warm, natural conversation — not a robot, " +
+  "announcer, or narrator reading a script. Use natural intonation and " +
+  "emphasis, gentle human pauses and breathing between phrases and " +
+  "sentences, and slight natural variation in pace: a little slower for " +
+  "emphasis or warmth, a little quicker when excited. Let your emotion " +
+  "match the content — warm and friendly for everyday talk, brighter for " +
+  "good news, softer and more empathetic for serious or sad content, calm " +
+  "and reassuring for instructions. Sound relaxed and present, as if " +
+  "talking to one person nearby.";
+
+// Slight per-voice character tuning on top of the human base. Voices not
+// listed here (alloy, ballad, fable, sage, verse) use the neutral fallback.
+const TTS_VOICE_CHARACTER = {
+  nova: "Voice character: warm, friendly feminine tone; a smile in your voice, bright but never shrill or salesy.",
+  coral: "Voice character: bright, cheerful feminine tone; upbeat and expressive, with lively but natural energy.",
+  shimmer: "Voice character: soft, gentle feminine tone; intimate and soothing, slightly slower and breathier, but never whispering the whole line.",
+  onyx: "Voice character: deep, warm masculine tone; calm and confident, unhurried, with a reassuring low register — never booming or announcer-like.",
+  echo: "Voice character: calm, clear masculine tone; steady and conversational, friendly and matter-of-fact.",
+  ash: "Voice character: clear, grounded masculine tone; relaxed and sincere, with easy natural pacing.",
+};
+const TTS_NEUTRAL_CHARACTER =
+  "Voice character: neutral, friendly tone; clear and conversational, warm without being over-the-top.";
+
+// Merge choice: the human base + voice character always come first; caller
+// instructions are appended as additional direction and win on specifics
+// (e.g. "sound excited", an accent) as long as delivery stays human. The
+// merged text is capped at 4000 chars — the same bound previously applied to
+// caller instructions alone — by trimming the caller part, never the base.
+function buildTtsInstructions(voice, callerInstructions) {
+  const base = `${HUMAN_TTS_BASE} ${TTS_VOICE_CHARACTER[voice] || TTS_NEUTRAL_CHARACTER}`;
+  const caller = typeof callerInstructions === "string" ? callerInstructions.trim() : "";
+  if (!caller) return base;
+  const prefix = `${base}\nAdditional direction from the caller (follow this where it does not conflict with sounding human above): `;
+  return prefix + caller.slice(0, Math.max(0, 4000 - prefix.length));
+}
+
 const MAX_AUDIO_BYTES = 10 * 1024 * 1024; // ~10MB decoded
 const MIME_EXT = { "audio/webm": "webm", "audio/mpeg": "mp3", "audio/mp3": "mp3", "audio/wav": "wav", "audio/x-wav": "wav", "audio/mp4": "m4a", "audio/x-m4a": "m4a", "audio/ogg": "ogg", "audio/flac": "flac" };
 
@@ -274,7 +316,7 @@ const server = http.createServer(async (req, res) => {
       if (body.instructions !== undefined && typeof body.instructions !== "string") {
         return json(res, 400, { error: "instructions must be a string" });
       }
-      const instructions = typeof body.instructions === "string" ? body.instructions.trim().slice(0, 4000) : "";
+      const instructions = buildTtsInstructions(voice, body.instructions);
       const upstream = await fetch("https://api.openai.com/v1/audio/speech", {
         method: "POST",
         headers: { authorization: `Bearer ${OPENAI_API_KEY}`, "content-type": "application/json" },
@@ -283,7 +325,7 @@ const server = http.createServer(async (req, res) => {
           input: text,
           voice,
           response_format: "mp3",
-          ...(instructions ? { instructions } : {}),
+          instructions,
         }),
         signal: AbortSignal.timeout(60000),
       });
