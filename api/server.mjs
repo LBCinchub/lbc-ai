@@ -12,6 +12,7 @@ import {
   REALTIME_TTS_VOICES,
   REALTIME_TTS_DEFAULT_VOICE,
 } from "./realtimeTts.mjs";
+import { createLiveSession, LiveSessionError } from "./liveSession.mjs";
 
 const PORT = Number(process.env.PORT || 8787);
 const OPENAI_API_KEY = process.env.OPENAI_API_KEY || "";
@@ -463,6 +464,39 @@ const server = http.createServer(async (req, res) => {
     } catch (error) {
       const tooLarge = error.message === "request too large";
       return json(res, tooLarge ? 413 : 502, { error: tooLarge ? "request too large" : upstreamError(null, "transcription request failed") });
+    }
+  }
+
+  if (req.method === "POST" && url.pathname === "/v1/live/session") {
+    if (!OPENAI_API_KEY) return json(res, 500, { error: "OPENAI_API_KEY is not configured on the server" });
+    try {
+      const body = await readJson(req);
+      const out = await createLiveSession({
+        sdp: body.sdp,
+        voice: body.voice,
+        instructions: body.instructions,
+        surface: body.surface,
+        apiKey: OPENAI_API_KEY,
+      });
+      return json(res, 200, {
+        sessionId: out.sessionId,
+        expiresAt: out.expiresAt,
+        sdpAnswer: out.sdpAnswer,
+        model: out.model,
+        voice: out.voice,
+        voiceRequested: out.voiceRequested,
+        voiceMapped: out.voiceMapped,
+      });
+    } catch (error) {
+      if (error instanceof LiveSessionError) {
+        const status =
+          error.code === "not_configured" ? 500
+          : error.code === "upstream_error" || error.code === "timeout" ? 502
+          : 400;
+        return json(res, status, { error: error.message, code: error.code });
+      }
+      const tooLarge = error.message === "request too large";
+      return json(res, tooLarge ? 413 : 502, { error: tooLarge ? "request too large" : upstreamError(null, "live session request failed") });
     }
   }
 
