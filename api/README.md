@@ -18,7 +18,7 @@ its own Node service and set the secrets in the hosting provider.
 | `realtime` | `gpt-realtime-2.1` | Catalogued for voice/realtime |
 | `embedding` | `text-embedding-3-large` | Catalogued for search/RAG |
 | `transcribe` | `gpt-transcribe` | Catalogued for speech-to-text |
-| `tts` | `gpt-4o-mini-tts` | Catalogued for text-to-speech |
+| `tts` | `gpt-realtime-2.1-mini` | Catalogued for text-to-speech (Realtime API — no REST endpoint) |
 
 Callers may pass an explicit `model` instead of a tier for text requests.
 
@@ -70,18 +70,28 @@ Longer videos are built scene by scene by the caller (e.g. LBC Studio:
 Uses the same server-side `OPENAI_API_KEY`; no extra secret needed.
 
 ```bash
-# Text-to-speech (gpt-4o-mini-tts). text <= 4000 chars; voice defaults to
-# nova (alloy, ash, ballad, coral, echo, fable, nova, onyx, sage, shimmer,
-# verse). Every request automatically gets human-sounding delivery direction
-# (warm, natural conversation, human pauses/breathing, emotion matching the
-# content, natural pace variation, per-voice character tuning), so callers
-# don't need to pass instructions. If instructions are passed, they are
-# appended after that human base as additional direction (merged text capped
-# at 4000 chars) rather than replacing it.
+# Text-to-speech (gpt-realtime-2.1-mini via the OpenAI Realtime API).
+# OpenAI shut down gpt-4o-mini-tts (and tts-1 / tts-1-hd) on 2027-01-06 and
+# the replacement model cannot run on /v1/audio/speech, so /v1/tts now opens
+# a Realtime session per request (see api/realtimeTts.mjs). The endpoint
+# contract is otherwise unchanged: text <= 4000 chars; voice defaults to
+# marin (alloy, ash, ballad, coral, echo, sage, shimmer, verse, marin,
+# cedar). Old voice names still work and are mapped automatically: nova and
+# fable -> marin, onyx -> cedar (the response reports voice_mapped: true).
+# Returns WAV audio (format "wav") — the Realtime API streams raw PCM and
+# there is no ffmpeg in the Vercel Node runtime. Every request automatically
+# gets human-sounding delivery direction (warm, natural conversation, human
+# pauses/breathing, emotion matching the content, natural pace variation,
+# per-voice character tuning), so callers don't need to pass instructions.
+# If instructions are passed, they are appended after that human base as
+# additional direction (merged text capped at 4000 chars) rather than
+# replacing it. The spoken transcript is compared with the input text: if a
+# number or price is dropped or changed, the request fails with a 502
+# verbatim_mismatch instead of returning altered numbers.
 curl https://YOUR-API-DOMAIN/v1/tts \
   -H "Authorization: Bearer $LBC_API_KEY" -H "Content-Type: application/json" \
-  -d '{"text":"Hello from LBC AI","voice":"nova"}'
-# -> {"audio_base64":"...","format":"mp3","voice":"nova","model":"gpt-4o-mini-tts"}
+  -d '{"text":"Hello from LBC AI","voice":"marin"}'
+# -> {"audio_base64":"...","format":"wav","voice":"marin","voice_requested":"marin","voice_mapped":false,"model":"gpt-realtime-2.1-mini","verbatim":{...}}
 
 # Speech-to-text (gpt-transcribe). audio_base64 <= ~10MB decoded;
 # filename/mime/language optional (defaults audio.webm / audio/webm).

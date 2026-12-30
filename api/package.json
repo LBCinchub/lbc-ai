@@ -1,1 +1,1 @@
-{"engines":{"node":">=20"},"name":"lbc-ai-api","private":true,"scripts":{"check":"node --check server.mjs","start":"node server.mjs"},"type":"module","version":"1.0.0"}
+{"engines":{"node":">=20"},"name":"lbc-ai-api","private":true,"scripts":{"check":"node --check server.mjs && node --check realtimeTts.mjs","start":"node server.mjs","test":"node --test *.test.mjs"},"type":"module","version":"1.0.0","dependencies":{"ws":"^8.18.0"}}
