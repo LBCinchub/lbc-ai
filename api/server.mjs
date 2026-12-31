@@ -5,6 +5,13 @@
 
 import http from "node:http";
 import { timingSafeEqual } from "node:crypto";
+import {
+  speakViaRealtime,
+  resolveTtsVoice,
+  RealtimeTtsError,
+  REALTIME_TTS_VOICES,
+  REALTIME_TTS_DEFAULT_VOICE,
+} from "./realtimeTts.mjs";
 
 const PORT = Number(process.env.PORT || 8787);
 const OPENAI_API_KEY = process.env.OPENAI_API_KEY || "";
@@ -29,7 +36,7 @@ export const TIERS = {
   realtime: "gpt-realtime-2.1",
   embedding: "text-embedding-3-large",
   transcribe: "gpt-transcribe",
-  tts: "gpt-4o-mini-tts",
+  tts: "gpt-realtime-2.1-mini",
 };
 
 const TEXT_MODEL = /^(gpt-|chat-latest$|o\d)/;
@@ -76,7 +83,6 @@ function upstreamError(data, fallback) {
     .slice(0, 300);
 }
 
-const TTS_VOICES = new Set(["alloy", "ash", "ballad", "coral", "echo", "fable", "nova", "onyx", "sage", "shimmer", "verse"]);
 
 // Human-sounding TTS direction, sent on every /v1/tts request so callers get a
 // natural voice without having to write their own instructions. Caller-supplied
@@ -94,12 +100,14 @@ const HUMAN_TTS_BASE =
   "talking to one person nearby.";
 
 // Slight per-voice character tuning on top of the human base. Voices not
-// listed here (alloy, ballad, fable, sage, verse) use the neutral fallback.
+// listed here (alloy, ballad, sage, verse) use the neutral fallback.
+// marin carries the old nova wording (closest character match to the old
+// default voice); cedar carries the old onyx wording.
 const TTS_VOICE_CHARACTER = {
-  nova: "Voice character: warm, friendly feminine tone; a smile in your voice, bright but never shrill or salesy.",
+  marin: "Voice character: warm, friendly feminine tone; a smile in your voice, bright but never shrill or salesy.",
   coral: "Voice character: bright, cheerful feminine tone; upbeat and expressive, with lively but natural energy.",
   shimmer: "Voice character: soft, gentle feminine tone; intimate and soothing, slightly slower and breathier, but never whispering the whole line.",
-  onyx: "Voice character: deep, warm masculine tone; calm and confident, unhurried, with a reassuring low register — never booming or announcer-like.",
+  cedar: "Voice character: deep, warm masculine tone; calm and confident, unhurried, with a reassuring low register — never booming or announcer-like.",
   echo: "Voice character: calm, clear masculine tone; steady and conversational, friendly and matter-of-fact.",
   ash: "Voice character: clear, grounded masculine tone; relaxed and sincere, with easy natural pacing.",
 };
@@ -361,34 +369,55 @@ const server = http.createServer(async (req, res) => {
       const text = typeof body.text === "string" ? body.text.trim() : "";
       if (!text) return json(res, 400, { error: "text is required" });
       if (text.length > 4000) return json(res, 400, { error: "text must be at most 4000 characters" });
-      const voice = body.voice === undefined || body.voice === null || body.voice === "" ? "nova" : String(body.voice).toLowerCase();
-      if (!TTS_VOICES.has(voice)) return json(res, 400, { error: `voice must be one of: ${[...TTS_VOICES].join(", ")}` });
+      // Old voice names (nova/fable/onyx) map to Realtime voices instead of
+      // 400ing, so existing callers and saved voice prefs keep working.
+      const resolved = resolveTtsVoice(body.voice);
+      if (!resolved) {
+        return json(res, 400, { error: `voice must be one of: ${[...REALTIME_TTS_VOICES].join(", ")} (nova, fable and onyx are mapped automatically to marin, marin and cedar)` });
+      }
       if (body.instructions !== undefined && typeof body.instructions !== "string") {
         return json(res, 400, { error: "instructions must be a string" });
       }
-      const instructions = buildTtsInstructions(voice, body.instructions);
-      const upstream = await fetch("https://api.openai.com/v1/audio/speech", {
-        method: "POST",
-        headers: { authorization: `Bearer ${OPENAI_API_KEY}`, "content-type": "application/json" },
-        body: JSON.stringify({
-          model: TIERS.tts,
-          input: text,
-          voice,
-          response_format: "mp3",
-          instructions,
-        }),
-        signal: AbortSignal.timeout(60000),
+      // buildTtsInstructions is reused unchanged; it receives the RESOLVED
+      // voice so the per-voice character matches the voice that will speak.
+      const instructions = buildTtsInstructions(resolved.voice, body.instructions);
+      // The 60 s overall timeout from the old fetch call now lives inside
+      // speakViaRealtime (REALTIME_TTS_TIMEOUT_MS).
+      const out = await speakViaRealtime({
+        text,
+        voice: resolved.voice,
+        instructions,
+        apiKey: OPENAI_API_KEY,
       });
-      if (!upstream.ok) {
-        const data = await upstream.json().catch(() => ({}));
-        return json(res, upstream.status, { error: upstreamError(data, "text-to-speech request failed") });
+      if (out.verbatim?.reworded) {
+        console.warn("tts verbatim: model reworded the text", JSON.stringify(out.verbatim));
       }
-      const audio = Buffer.from(await upstream.arrayBuffer());
-      if (!audio.length) return json(res, 502, { error: "text-to-speech returned no audio" });
-      return json(res, 200, { audio_base64: audio.toString("base64"), format: "mp3", voice, model: TIERS.tts });
+      return json(res, 200, {
+        audio_base64: out.audio.toString("base64"),
+        format: out.format, // "wav" — Realtime returns raw PCM, no ffmpeg on Vercel
+        voice: out.voice,
+        // Use the handler-level resolution here, not out.voiceRequested /
+        // out.voiceMapped: speakViaRealtime re-resolves the already-resolved
+        // voice, so its voiceRequested would report "marin" for a "nova"
+        // caller instead of the name the caller actually sent.
+        voice_requested: resolved.voiceRequested,
+        voice_mapped: resolved.voiceMapped,
+        model: out.model,
+        verbatim: out.verbatim,
+        chunks: out.chunks,
+      });
     } catch (error) {
       const tooLarge = error.message === "request too large";
-      return json(res, tooLarge ? 413 : 502, { error: tooLarge ? "request too large" : upstreamError(null, "text-to-speech request failed") });
+      if (tooLarge) return json(res, 413, { error: "request too large" });
+      if (error instanceof RealtimeTtsError && error.code === "verbatim_mismatch") {
+        // The model spoke, but dropped or changed a number/price. Fail
+        // loudly rather than returning altered numbers as if correct.
+        return json(res, 502, { error: `tts_verbatim_mismatch: ${error.message}`, verbatim: error.details || undefined });
+      }
+      if (error instanceof RealtimeTtsError) {
+        return json(res, 502, { error: upstreamError({ error: { message: error.message } }, "text-to-speech request failed") });
+      }
+      return json(res, 502, { error: upstreamError(null, "text-to-speech request failed") });
     }
   }
 
