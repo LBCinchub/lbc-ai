@@ -106,7 +106,8 @@ test("createLiveSession: happy path returns session id + SDP answer", async () =
     const body = JSON.parse(options.body);
     assert.equal(body.session.model, LIVE_MODEL);
     assert.equal(body.session.audio.output.voice, "shimmer");
-    assert.equal(body.session.delegation.mode, "client");
+    assert.equal(body.session.delegation.type, "client");
+    assert.equal(body.session.delegation.mode, undefined);
     assert.equal(body.transport.type, "webrtc");
     assert.equal(body.transport.sdp, OFFER_SDP);
     return okJson(upstreamSession());
@@ -166,6 +167,8 @@ test("createLiveSession: upstream 401 becomes upstream_error, no key leak", asyn
     createLiveSession({ sdp: OFFER_SDP, apiKey: "bad-key", fetchImpl }),
     (e) => {
       assert.equal(e.code, "upstream_error");
+      assert.equal(e.message, "Incorrect API key provided");
+      assert.equal(e.details?.status, 401);
       assert.ok(!e.message.includes("bad-key"), "error must not echo the key");
       return true;
     },
@@ -239,7 +242,7 @@ test("route: happy path returns sdpAnswer + sessionId, no key in body", async ()
   }
 });
 
-test("route: upstream 401 becomes 502", async () => {
+test("route: upstream 401 becomes 502 with the upstream message intact", async () => {
   const realFetch = globalThis.fetch;
   // Mock only the OpenAI upstream; pass the local server call through.
   globalThis.fetch = async (url, options) => {
@@ -251,6 +254,9 @@ test("route: upstream 401 becomes 502", async () => {
   try {
     const res = await postLiveSession({ sdp: OFFER_SDP });
     assert.equal(res.status, 502);
+    assert.equal(res.data.error, "Incorrect API key provided");
+    assert.equal(res.data.code, "upstream_error");
+    assert.equal(res.data.upstream_status, 401);
   } finally {
     globalThis.fetch = realFetch;
   }
