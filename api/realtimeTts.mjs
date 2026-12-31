@@ -47,7 +47,7 @@ import WebSocket from "ws";
 export const REALTIME_TTS_MODEL = "gpt-realtime-2.1-mini";
 export const REALTIME_TTS_URL = `wss://api.openai.com/v1/realtime?model=${REALTIME_TTS_MODEL}`;
 export const REALTIME_TTS_SAMPLE_RATE = 24000;
-export const REALTIME_TTS_DEFAULT_VOICE = "marin";
+export const REALTIME_TTS_DEFAULT_VOICE = "shimmer";
 
 // The 10 voices gpt-realtime-2.1-mini supports. fable, nova and onyx do NOT
 // exist here — see REALTIME_TTS_VOICE_MAP below.
@@ -60,8 +60,8 @@ export const REALTIME_TTS_VOICES = new Set([
 // existing callers (and voices saved in users' localStorage) keep working
 // instead of failing with a 400 after the migration.
 export const REALTIME_TTS_VOICE_MAP = {
-  nova: "marin",
-  fable: "marin",
+  nova: "shimmer",
+  fable: "shimmer",
   onyx: "cedar",
 };
 
