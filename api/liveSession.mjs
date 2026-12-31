@@ -10,19 +10,19 @@
 //
 // Voice handling mirrors the TTS migration package
 // (~/workspace/tts-migration-build/api/realtimeTts.mjs): the same three
-// old Speech-API names map to the same replacements, and marin is the
-// default in both. GPT-Live supports 40 voices (a superset of the
+// old Speech-API names map to the same replacements, and shimmer is the
+// default in both (owner voice pick, Dec 30, 2026). GPT-Live supports 40 voices (a superset of the
 // Realtime 10), so any of the 40 passes through. This module is
 // self-contained so it can land independently — dedupe the two maps
 // after the TTS migration merges; do not let them drift.
 
 export const LIVE_MODEL = "gpt-live-1.2";
 export const LIVE_SESSIONS_URL = "https://api.openai.com/v1/live/sessions";
-export const LIVE_DEFAULT_VOICE = "marin";
+export const LIVE_DEFAULT_VOICE = "shimmer";
 
 // The 40 voices GPT-Live supports (OpenAI JS SDK schema, verified Dec 28).
-// Default is marin — OpenAI's own GPT-Live default — and it cannot be
-// changed after the session starts, so resolve it here, before minting.
+// Default is shimmer — the owner-picked voice — and it cannot be changed
+// after the session starts, so resolve it here, before minting.
 export const LIVE_VOICES = new Set([
   "alloy", "ash", "ballad", "beacon", "bossa", "cedar", "cinder", "coral",
   "delta", "echo", "gleam", "marin", "meridian", "quartz", "ripple",
@@ -37,8 +37,8 @@ export const LIVE_VOICES = new Set([
 // instead of failing after the migration. Identical to
 // REALTIME_TTS_VOICE_MAP in the TTS migration package.
 export const LIVE_VOICE_MAP = {
-  nova: "marin",
-  fable: "marin",
+  nova: "shimmer",
+  fable: "shimmer",
   onyx: "cedar",
 };
 
