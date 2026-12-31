@@ -13,6 +13,14 @@ import {
   REALTIME_TTS_DEFAULT_VOICE,
 } from "./realtimeTts.mjs";
 import { createLiveSession, LiveSessionError } from "./liveSession.mjs";
+import {
+  canonicalStringify,
+  splitStablePrefix,
+  buildChatUpstreamBody,
+  responseCacheKey,
+  ResponseCache,
+  responseCacheConfig,
+} from "./promptCache.mjs";
 
 const PORT = Number(process.env.PORT || 8787);
 const OPENAI_API_KEY = process.env.OPENAI_API_KEY || "";
@@ -42,6 +50,14 @@ export const TIERS = {
 
 const TEXT_MODEL = /^(gpt-|chat-latest$|o\d)/;
 const hits = new Map();
+
+// Exact-repeat response cache for /v1/chat + /v1/responses (see
+// promptCache.mjs for the why and the safety rules). Configured by
+// RESPONSE_CACHE / RESPONSE_CACHE_TTL_MS / RESPONSE_CACHE_MAX_ENTRIES.
+const RESPONSE_CACHE_CFG = responseCacheConfig();
+const responseCache = RESPONSE_CACHE_CFG.enabled
+  ? new ResponseCache({ ttlMs: RESPONSE_CACHE_CFG.ttlMs, maxEntries: RESPONSE_CACHE_CFG.maxEntries })
+  : null;
 
 function json(res, status, body) {
   res.writeHead(status, { "content-type": "application/json; charset=utf-8" });
@@ -268,28 +284,51 @@ const server = http.createServer(async (req, res) => {
       const input = body.input ?? body.messages ?? body.prompt;
       if (!input) return json(res, 400, { error: "input, messages, or prompt is required" });
 
+      // Prompt-cache stability (promptCache.mjs): hoist any leading system
+      // messages into `instructions` so the stable agent prefix sits first
+      // and byte-identical, pin the request with a prompt_cache_key derived
+      // from the agent config (never the session/request), and serialize
+      // canonically so identical requests are identical bytes upstream.
+      const split = splitStablePrefix({ instructions: body.instructions, input });
+      const upstreamBody = buildChatUpstreamBody({
+        model,
+        instructions: split.instructions,
+        input: split.input,
+        previousResponseId: body.previous_response_id,
+        promptCacheKey: body.prompt_cache_key,
+      });
+
+      // Exact-repeat response cache: identical request, identical answer,
+      // no upstream call. Chained (previous_response_id) and streaming
+      // requests always bypass — their answers depend on server-side state.
+      const cacheable = responseCache !== null && !body.previous_response_id && body.stream !== true;
+      const key = cacheable
+        ? responseCacheKey({ model, instructions: split.instructions, input: split.input })
+        : null;
+      if (cacheable) {
+        const hit = responseCache.get(key);
+        if (hit) return json(res, 200, { ...hit, cached: true });
+      }
+
       const upstream = await fetch("https://api.openai.com/v1/responses", {
         method: "POST",
         headers: {
           authorization: `Bearer ${OPENAI_API_KEY}`,
           "content-type": "application/json",
         },
-        body: JSON.stringify({
-          model,
-          input,
-          ...(body.instructions ? { instructions: body.instructions } : {}),
-          ...(body.previous_response_id ? { previous_response_id: body.previous_response_id } : {}),
-        }),
+        body: canonicalStringify(upstreamBody),
       });
       const data = await upstream.json();
       if (!upstream.ok) return json(res, upstream.status, { error: data.error?.message || "OpenAI request failed" });
-      return json(res, 200, {
+      const payload = {
         id: data.id,
         model: data.model || model,
         tier: body.model ? undefined : tier,
         text: extractText(data),
         usage: data.usage,
-      });
+      };
+      if (cacheable) responseCache.set(key, payload);
+      return json(res, 200, payload);
     } catch (error) {
       return json(res, 400, { error: error.message });
     }
