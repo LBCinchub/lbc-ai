@@ -73,9 +73,9 @@ function okJson(body, status = 200) {
 
 // --- resolveLiveVoice -----------------------------------------------------
 
-test("resolveLiveVoice: default is shimmer, known voices pass through", () => {
-  assert.equal(resolveLiveVoice(undefined).voice, "shimmer");
-  assert.equal(resolveLiveVoice("").voice, "shimmer");
+test("resolveLiveVoice: default is marin, known voices pass through", () => {
+  assert.equal(resolveLiveVoice(undefined).voice, "marin");
+  assert.equal(resolveLiveVoice("").voice, "marin");
   assert.equal(resolveLiveVoice("marin").voice, "marin");
   assert.equal(resolveLiveVoice("shimmer").voice, "shimmer");
   assert.equal(resolveLiveVoice("cedar").voice, "cedar");
@@ -85,11 +85,11 @@ test("resolveLiveVoice: default is shimmer, known voices pass through", () => {
 
 test("resolveLiveVoice: old Speech-API names map like the TTS migration", () => {
   assert.deepEqual(resolveLiveVoice("nova"), {
-    voice: "shimmer",
+    voice: "marin",
     voiceRequested: "nova",
     voiceMapped: true,
   });
-  assert.equal(resolveLiveVoice("fable").voice, "shimmer");
+  assert.equal(resolveLiveVoice("fable").voice, "marin");
   assert.equal(resolveLiveVoice("onyx").voice, "cedar");
 });
 
