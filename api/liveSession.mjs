@@ -146,7 +146,12 @@ export async function createLiveSession({
       // Client delegation (v1): the browser handles delegation by calling
       // the surface's existing chat backend. Responses delegation would
       // answer from generic OpenAI, not LBC data — not used.
-      delegation: { mode: "client" },
+      // The delegation object is discriminated by "type" (OpenAI GPT-Live
+      // delegation docs): { type: "client" } selects client delegation
+      // (omitting the field defaults to the same). The earlier
+      // { mode: "client" } shape is not in the schema — OpenAI rejects
+      // the create, which surfaced to users as a bare 502.
+      delegation: { type: "client" },
     },
     transport: { type: "webrtc", sdp: sdp.trim() },
   };
@@ -174,8 +179,16 @@ export async function createLiveSession({
 
   const data = await upstream.json().catch(() => ({}));
   if (!upstream.ok) {
+    // Preserve OpenAI's own error message verbatim — it is the only place
+    // the real rejection reason exists (bad key, no GPT-Live access, bad
+    // field), and it must survive to the caller instead of collapsing
+    // into a bare 502. The upstream HTTP status rides along in details;
+    // server.mjs exposes both in its response body.
+    const errObj = data?.error;
     const detail =
-      data?.error?.message || data?.error || data?.message || "live session failed";
+      (typeof errObj === "string" ? errObj : errObj?.message) ||
+      data?.message ||
+      "live session failed";
     throw new LiveSessionError(String(detail), "upstream_error", {
       status: upstream.status,
     });

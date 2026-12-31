@@ -493,7 +493,15 @@ const server = http.createServer(async (req, res) => {
           error.code === "not_configured" ? 500
           : error.code === "upstream_error" || error.code === "timeout" ? 502
           : 400;
-        return json(res, status, { error: error.message, code: error.code });
+        // error.message carries OpenAI's own rejection text for upstream
+        // failures; keep it (plus the upstream HTTP status) in the body
+        // so the reason survives the Base44 proxy to the user's screen
+        // instead of arriving as a bare status code.
+        return json(res, status, {
+          error: error.message,
+          code: error.code,
+          ...(error.details?.status ? { upstream_status: error.details.status } : {}),
+        });
       }
       const tooLarge = error.message === "request too large";
       return json(res, tooLarge ? 413 : 502, { error: tooLarge ? "request too large" : upstreamError(null, "live session request failed") });
