@@ -50,7 +50,11 @@ export const LIVE_SURFACES = new Set(["lumina", "lbc-auto", "lbc-hub"]);
 // a 400 before any upstream call is made.
 export const LIVE_MAX_INSTRUCTIONS_CHARS = 60_000;
 export const LIVE_MAX_SDP_CHARS = 32_000;
-export const LIVE_TIMEOUT_MS = 30_000;
+// 15s, explicit: a slow or hung OpenAI create must surface as a clean
+// "timeout" LiveSessionError, not as the Vercel platform killing the
+// function mid-flight (which reaches the caller as an HTML error page
+// with no JSON body and no diagnosable reason).
+export const LIVE_TIMEOUT_MS = 15_000;
 
 export class LiveSessionError extends Error {
   // code: "not_configured" | "invalid_sdp" | "invalid_voice" |
@@ -177,8 +181,32 @@ export async function createLiveSession({
     );
   }
 
-  const data = await upstream.json().catch(() => ({}));
+  // Read the body as text first, then parse: a non-JSON upstream body
+  // (an OpenAI edge HTML error, a platform error page) must not be
+  // silently discarded by a failed .json() — its snippet is logged and
+  // used as the error detail, because it is the only evidence of what
+  // actually came back. Mocks/upstreams without .text() fall back to
+  // .json() as before.
+  const rawText =
+    typeof upstream.text === "function"
+      ? await upstream.text().catch(() => "")
+      : "";
+  let data = {};
+  if (rawText) {
+    try {
+      const parsed = JSON.parse(rawText);
+      if (parsed && typeof parsed === "object") data = parsed;
+    } catch { /* non-JSON body — rawText below carries the evidence */ }
+  } else if (typeof upstream.json === "function") {
+    data = await upstream.json().catch(() => ({}));
+  }
   if (!upstream.ok) {
+    // Log the upstream status + body snippet (OpenAI error bodies carry
+    // no secrets) so a failed mint is diagnosable from the server logs
+    // alone, without depending on every proxy layer forwarding the body.
+    console.error(
+      `[liveSession] OpenAI live session create failed: status ${upstream.status}: ${(rawText || JSON.stringify(data)).slice(0, 500)}`,
+    );
     // Preserve OpenAI's own error message verbatim — it is the only place
     // the real rejection reason exists (bad key, no GPT-Live access, bad
     // field), and it must survive to the caller instead of collapsing
@@ -188,6 +216,7 @@ export async function createLiveSession({
     const detail =
       (typeof errObj === "string" ? errObj : errObj?.message) ||
       data?.message ||
+      rawText.slice(0, 300) ||
       "live session failed";
     throw new LiveSessionError(String(detail), "upstream_error", {
       status: upstream.status,

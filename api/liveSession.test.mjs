@@ -17,6 +17,7 @@ const {
   createLiveSession,
   LiveSessionError,
   LIVE_MODEL,
+  LIVE_TIMEOUT_MS,
 } = await import("./liveSession.mjs");
 
 const server = (await import("./server.mjs")).default;
@@ -68,6 +69,7 @@ function okJson(body, status = 200) {
     ok: status >= 200 && status < 300,
     status,
     json: async () => body,
+    text: async () => JSON.stringify(body),
   };
 }
 
@@ -185,6 +187,57 @@ test("createLiveSession: fetch throwing becomes upstream_error", async () => {
   );
 });
 
+test("createLiveSession: OpenAI fetch carries an explicit 15s abort timeout", async () => {
+  assert.equal(LIVE_TIMEOUT_MS, 15_000);
+  const fetchImpl = mockFetch(async (url, options) => {
+    assert.ok(options.signal instanceof AbortSignal, "fetch must carry an AbortSignal");
+    assert.equal(options.signal.aborted, false);
+    return okJson(upstreamSession());
+  });
+  await createLiveSession({ sdp: OFFER_SDP, apiKey: "k", fetchImpl });
+});
+
+test("createLiveSession: abort/timeout rejection becomes code timeout", async () => {
+  const fetchImpl = mockFetch(async () => {
+    const err = new Error("The operation was aborted due to timeout");
+    err.name = "TimeoutError";
+    throw err;
+  });
+  await assert.rejects(
+    createLiveSession({ sdp: OFFER_SDP, apiKey: "k", fetchImpl }),
+    (e) => e instanceof LiveSessionError && e.code === "timeout",
+  );
+});
+
+test("createLiveSession: non-JSON upstream body is kept as the error detail and logged", async () => {
+  const html = "<html><head><title>500 Internal Server Error</title></head><body>platform error page</body></html>";
+  const fetchImpl = mockFetch(async () => ({
+    ok: false,
+    status: 500,
+    text: async () => html,
+    json: async () => { throw new Error("not json"); },
+  }));
+  const logged = [];
+  const realError = console.error;
+  console.error = (...args) => logged.push(args.join(" "));
+  try {
+    await assert.rejects(
+      createLiveSession({ sdp: OFFER_SDP, apiKey: "k", fetchImpl }),
+      (e) => {
+        assert.equal(e.code, "upstream_error");
+        assert.equal(e.details?.status, 500);
+        assert.ok(e.message.includes("500 Internal Server Error"), "raw body snippet must survive as the detail");
+        return true;
+      },
+    );
+  } finally {
+    console.error = realError;
+  }
+  assert.equal(logged.length, 1);
+  assert.ok(logged[0].includes("status 500"), "log line carries the upstream status");
+  assert.ok(logged[0].includes("platform error page"), "log line carries the body snippet");
+});
+
 // --- POST /v1/live/session (live server, mocked upstream) -----------------
 
 let baseUrl;
@@ -213,6 +266,19 @@ test("route: missing auth is 401, bad sdp is 400", async () => {
   const badSdp = await postLiveSession({ sdp: "nope" });
   assert.equal(badSdp.status, 400);
   assert.match(badSdp.data.error, /sdp/i);
+});
+
+test("route: malformed JSON body still returns JSON {error, code}, never HTML", async () => {
+  const res = await fetch(`${baseUrl}/v1/live/session`, {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: "Bearer test-lbc-key" },
+    body: "{not json",
+  });
+  assert.equal(res.status, 502);
+  assert.match(res.headers.get("content-type") || "", /application\/json/);
+  const data = await res.json();
+  assert.equal(typeof data.error, "string");
+  assert.equal(data.code, "internal_error");
 });
 
 test("route: happy path returns sdpAnswer + sessionId, no key in body", async () => {
