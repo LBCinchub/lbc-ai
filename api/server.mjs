@@ -15,7 +15,7 @@ import {
 import { createLiveSession, LiveSessionError } from "./liveSession.mjs";
 import {
   canonicalStringify,
-  splitStablePrefix,
+  assemblePrompt,
   buildChatUpstreamBody,
   responseCacheKey,
   ResponseCache,
@@ -284,16 +284,19 @@ const server = http.createServer(async (req, res) => {
       const input = body.input ?? body.messages ?? body.prompt;
       if (!input) return json(res, 400, { error: "input, messages, or prompt is required" });
 
-      // Prompt-cache stability (promptCache.mjs): hoist any leading system
-      // messages into `instructions` so the stable agent prefix sits first
-      // and byte-identical, pin the request with a prompt_cache_key derived
-      // from the agent config (never the session/request), and serialize
-      // canonically so identical requests are identical bytes upstream.
-      const split = splitStablePrefix({ instructions: body.instructions, input });
+      // Prompt-cache stability (promptCache.mjs): build the two-zone
+      // prompt — caller instructions and any leading system messages are
+      // folded into ONE leading developer message inside the input (the
+      // top-level instructions field is billed UNCACHED on GPT-6.2+, so it
+      // is never sent), marked with a cache breakpoint; everything volatile
+      // follows. A prompt_cache_key derived from the agent config (never
+      // the session/request) pins the bucket, and canonical serialization
+      // makes identical requests identical bytes upstream.
+      const assembled = assemblePrompt({ instructions: body.instructions, input });
       const upstreamBody = buildChatUpstreamBody({
         model,
-        instructions: split.instructions,
-        input: split.input,
+        input: assembled.input,
+        stablePrefix: assembled.stablePrefix,
         previousResponseId: body.previous_response_id,
         promptCacheKey: body.prompt_cache_key,
       });
@@ -303,7 +306,7 @@ const server = http.createServer(async (req, res) => {
       // requests always bypass — their answers depend on server-side state.
       const cacheable = responseCache !== null && !body.previous_response_id && body.stream !== true;
       const key = cacheable
-        ? responseCacheKey({ model, instructions: split.instructions, input: split.input })
+        ? responseCacheKey({ model, input: assembled.input })
         : null;
       if (cacheable) {
         const hit = responseCache.get(key);
