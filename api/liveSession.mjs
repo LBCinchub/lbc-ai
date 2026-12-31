@@ -85,12 +85,62 @@ export function resolveLiveVoice(requested) {
   return null;
 }
 
+function sdpLines(sdp) {
+  return sdp.trim().split(/\r\n|\n|\r/);
+}
+
+// Shape-only diagnostics for a (would-be) offer: size and line
+// structure, never the content — an SDP carries ICE credentials
+// (a=ice-pwd, a=fingerprint), so the full text must never hit the logs.
+// This is what the upstream-error log line below appends, so the next
+// rejected mint is diagnosable from the server logs alone: before this
+// existed, the Dec 30, 2026 failure (OpenAI 400 invalid_offer,
+// "failed to unmarshal SDP: EOF") left no record of what was actually
+// forwarded, and the root cause could not be proven after the fact.
+export function sdpShape(sdp) {
+  if (typeof sdp !== "string") return { chars: 0, lines: 0, crlf: false };
+  return {
+    chars: sdp.length,
+    lines: sdpLines(sdp).length,
+    crlf: sdp.includes("\r\n"),
+  };
+}
+
+// Structural validation, not substring checks. The previous version
+// only required the string to start with "v=" and contain "m=audio" —
+// checks a truncated offer, or one whose line breaks were flattened
+// into literal "\r\n" escape sequences (double-encoded JSON), passes
+// easily. Both reach OpenAI as unparseable text and come back as
+// 400 invalid_offer "failed to unmarshal SDP: EOF" — the parser runs
+// off the end of what it was given. The outbound body itself was
+// verified against OpenAI's WebRTC guide (session + transport:
+// { type: "webrtc", sdp }) and has never dropped or misplaced the
+// SDP; the gap was that a malformed string could arrive here, pass,
+// and be forwarded. Reject those here, by name, before any upstream
+// call — a 400 the caller can act on instead of a bare 502.
 function validateSdp(sdp) {
   if (typeof sdp !== "string" || !sdp.trim()) return "sdp is required";
   if (sdp.length > LIVE_MAX_SDP_CHARS) return "sdp is too large";
-  const trimmed = sdp.trim();
-  if (!trimmed.startsWith("v=") || !trimmed.includes("m=audio")) {
+  // A real SDP contains no backslash anywhere. One showing up means
+  // the offer's line breaks arrived as literal escape sequences, i.e.
+  // the string is encoded text, not a raw offer.
+  if (sdp.includes("\\")) {
+    return "sdp contains backslash escapes — it looks encoded, not a raw WebRTC offer";
+  }
+  const lines = sdpLines(sdp);
+  if (lines.length < 6 || lines[0] !== "v=0") {
+    return "sdp must be a complete WebRTC offer (first line v=0, one SDP line per line break)";
+  }
+  const hasLine = (prefix) => lines.some((line) => line.startsWith(prefix));
+  if (!hasLine("o=") || !hasLine("s=") || !hasLine("t=")) {
+    return "sdp is missing session lines (o=/s=/t=) — it looks truncated";
+  }
+  const mIndex = lines.findIndex((line) => line.startsWith("m=audio"));
+  if (mIndex === -1) {
     return "sdp must be a WebRTC offer containing an audio media line";
+  }
+  if (!lines.slice(mIndex + 1).some((line) => line.startsWith("a="))) {
+    return "sdp has no attributes after the m=audio line — it looks truncated";
   }
   return null;
 }
@@ -204,8 +254,9 @@ export async function createLiveSession({
     // Log the upstream status + body snippet (OpenAI error bodies carry
     // no secrets) so a failed mint is diagnosable from the server logs
     // alone, without depending on every proxy layer forwarding the body.
+    const shape = sdpShape(sdp);
     console.error(
-      `[liveSession] OpenAI live session create failed: status ${upstream.status}: ${(rawText || JSON.stringify(data)).slice(0, 500)}`,
+      `[liveSession] OpenAI live session create failed: status ${upstream.status}: ${(rawText || JSON.stringify(data)).slice(0, 500)} [sdp shape: ${shape.chars} chars, ${shape.lines} lines, crlf=${shape.crlf ? "yes" : "no"}]`,
     );
     // Preserve OpenAI's own error message verbatim — it is the only place
     // the real rejection reason exists (bad key, no GPT-Live access, bad
