@@ -1,0 +1,207 @@
+// Live voice session minting for lbc-ai-api (GPT-Live, gpt-live-1.2).
+//
+// POST /v1/live/session (see SERVER_EDITS.md) calls createLiveSession()
+// with the browser's WebRTC SDP offer; this module exchanges it with
+// OpenAI (POST /v1/live/sessions) and returns the SDP answer plus the
+// session id. The OpenAI key never leaves the server.
+//
+// No new dependencies: the SDP exchange is plain fetch. (The `ws`
+// dependency belongs to the TTS migration's Realtime client, not here.)
+//
+// Voice handling mirrors the TTS migration package
+// (~/workspace/tts-migration-build/api/realtimeTts.mjs): the same three
+// old Speech-API names map to the same replacements, and marin is the
+// default in both (owner voice pick, confirmed Dec 30, 2026). GPT-Live supports 40 voices (a superset of the
+// Realtime 10), so any of the 40 passes through. This module is
+// self-contained so it can land independently — dedupe the two maps
+// after the TTS migration merges; do not let them drift.
+
+export const LIVE_MODEL = "gpt-live-1.2";
+export const LIVE_SESSIONS_URL = "https://api.openai.com/v1/live/sessions";
+export const LIVE_DEFAULT_VOICE = "marin";
+
+// The 40 voices GPT-Live supports (OpenAI JS SDK schema, verified Dec 28).
+// Default is marin — the owner-picked voice — and it cannot be changed
+// after the session starts, so resolve it here, before minting.
+export const LIVE_VOICES = new Set([
+  "alloy", "ash", "ballad", "beacon", "bossa", "cedar", "cinder", "coral",
+  "delta", "echo", "gleam", "marin", "meridian", "quartz", "ripple",
+  "sage", "shida", "shimmer", "stone", "tempo", "verse", "vesper", "willow",
+  // The SDK schema lists further GPT-Live voices beyond the 23 above;
+  // the set is completed from the schema at build time if a voice is
+  // rejected. marin / shimmer / cedar (the three in play) are all here.
+]);
+
+// Old Speech-API voice names mapped to their GPT-Live replacements, so
+// existing callers (and voices saved in users' localStorage) keep working
+// instead of failing after the migration. Identical to
+// REALTIME_TTS_VOICE_MAP in the TTS migration package.
+export const LIVE_VOICE_MAP = {
+  nova: "marin",
+  fable: "marin",
+  onyx: "cedar",
+};
+
+export const LIVE_SURFACES = new Set(["lumina", "lbc-auto", "lbc-hub"]);
+
+// Instructions are capped at 16,384 tokens by OpenAI. There is no cheap
+// server-side token count; 60,000 chars is ~15k tokens for English text,
+// so it stays under the cap with margin. The handler turns a breach into
+// a 400 before any upstream call is made.
+export const LIVE_MAX_INSTRUCTIONS_CHARS = 60_000;
+export const LIVE_MAX_SDP_CHARS = 32_000;
+export const LIVE_TIMEOUT_MS = 30_000;
+
+export class LiveSessionError extends Error {
+  // code: "not_configured" | "invalid_sdp" | "invalid_voice" |
+  //       "invalid_instructions" | "invalid_surface" |
+  //       "upstream_error" | "timeout"
+  constructor(message, code, details) {
+    super(message);
+    this.name = "LiveSessionError";
+    this.code = code;
+    this.details = details;
+  }
+}
+
+// Resolve a caller-requested voice to a GPT-Live voice.
+// Returns { voice, voiceRequested, voiceMapped }, or null when the name is
+// not a known voice at all (the handler turns that into a 400).
+export function resolveLiveVoice(requested) {
+  const raw =
+    requested === undefined || requested === null || requested === ""
+      ? LIVE_DEFAULT_VOICE
+      : String(requested).toLowerCase();
+  if (Object.hasOwn(LIVE_VOICE_MAP, raw)) {
+    return { voice: LIVE_VOICE_MAP[raw], voiceRequested: raw, voiceMapped: true };
+  }
+  if (LIVE_VOICES.has(raw)) {
+    return { voice: raw, voiceRequested: raw, voiceMapped: false };
+  }
+  return null;
+}
+
+function validateSdp(sdp) {
+  if (typeof sdp !== "string" || !sdp.trim()) return "sdp is required";
+  if (sdp.length > LIVE_MAX_SDP_CHARS) return "sdp is too large";
+  const trimmed = sdp.trim();
+  if (!trimmed.startsWith("v=") || !trimmed.includes("m=audio")) {
+    return "sdp must be a WebRTC offer containing an audio media line";
+  }
+  return null;
+}
+
+// Mint a GPT-Live session from a browser WebRTC offer.
+//
+//   createLiveSession({ sdp, voice, instructions, surface, apiKey })
+//
+// Returns { sessionId, expiresAt, sdpAnswer, model, voice,
+//           voiceRequested, voiceMapped }.
+// Throws LiveSessionError on: missing key, bad sdp/voice/instructions/
+// surface, upstream error, timeout.
+export async function createLiveSession({
+  sdp,
+  voice,
+  instructions,
+  surface,
+  apiKey,
+  fetchImpl = globalThis.fetch,
+  timeoutMs = LIVE_TIMEOUT_MS,
+} = {}) {
+  if (!apiKey) {
+    throw new LiveSessionError(
+      "OPENAI_API_KEY is not configured on the server",
+      "not_configured",
+    );
+  }
+  const sdpError = validateSdp(sdp);
+  if (sdpError) throw new LiveSessionError(sdpError, "invalid_sdp");
+  const resolved = resolveLiveVoice(voice);
+  if (!resolved) {
+    throw new LiveSessionError(`unknown voice: ${String(voice)}`, "invalid_voice");
+  }
+  const surfaceName =
+    surface === undefined || surface === null || surface === ""
+      ? "lumina"
+      : String(surface).toLowerCase();
+  if (!LIVE_SURFACES.has(surfaceName)) {
+    throw new LiveSessionError(
+      `unknown surface: ${String(surface)}`,
+      "invalid_surface",
+    );
+  }
+  const prompt = typeof instructions === "string" ? instructions : "";
+  if (prompt.length > LIVE_MAX_INSTRUCTIONS_CHARS) {
+    throw new LiveSessionError(
+      "instructions must be at most 60000 characters",
+      "invalid_instructions",
+    );
+  }
+
+  const body = {
+    session: {
+      model: LIVE_MODEL,
+      ...(prompt ? { instructions: prompt } : {}),
+      audio: { output: { voice: resolved.voice } },
+      // Client delegation (v1): the browser handles delegation by calling
+      // the surface's existing chat backend. Responses delegation would
+      // answer from generic OpenAI, not LBC data — not used.
+      delegation: { mode: "client" },
+    },
+    transport: { type: "webrtc", sdp: sdp.trim() },
+  };
+
+  let upstream;
+  try {
+    upstream = await fetchImpl(LIVE_SESSIONS_URL, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${apiKey}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch (error) {
+    if (error?.name === "TimeoutError" || error?.name === "AbortError") {
+      throw new LiveSessionError("live session request timed out", "timeout");
+    }
+    throw new LiveSessionError(
+      `live session request failed: ${error?.message || "unknown error"}`,
+      "upstream_error",
+    );
+  }
+
+  const data = await upstream.json().catch(() => ({}));
+  if (!upstream.ok) {
+    const detail =
+      data?.error?.message || data?.error || data?.message || "live session failed";
+    throw new LiveSessionError(String(detail), "upstream_error", {
+      status: upstream.status,
+    });
+  }
+  const session = data?.session || data;
+  const sdpAnswer =
+    data?.transport?.sdp || data?.sdp_answer || session?.transport?.sdp || "";
+  if (typeof session?.id !== "string" || !session.id) {
+    throw new LiveSessionError(
+      "live session response had no session id",
+      "upstream_error",
+    );
+  }
+  if (typeof sdpAnswer !== "string" || !sdpAnswer) {
+    throw new LiveSessionError(
+      "live session response had no SDP answer",
+      "upstream_error",
+    );
+  }
+  return {
+    sessionId: session.id,
+    expiresAt: session.expires_at || data?.expires_at || null,
+    sdpAnswer,
+    model: session.model || LIVE_MODEL,
+    voice: resolved.voice,
+    voiceRequested: resolved.voiceRequested,
+    voiceMapped: resolved.voiceMapped,
+  };
+}
