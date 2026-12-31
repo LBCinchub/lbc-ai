@@ -148,18 +148,18 @@ function wavPcmLength(audioBase64) {
 
 // --- Unit: voice mapping ---------------------------------------------------
 
-test("voice mapping: nova and fable become marin, onyx becomes cedar", () => {
-  assert.deepEqual(resolveTtsVoice("nova"), { voice: "marin", voiceRequested: "nova", voiceMapped: true });
-  assert.deepEqual(resolveTtsVoice("fable"), { voice: "marin", voiceRequested: "fable", voiceMapped: true });
+test("voice mapping: nova and fable become shimmer, onyx becomes cedar", () => {
+  assert.deepEqual(resolveTtsVoice("nova"), { voice: "shimmer", voiceRequested: "nova", voiceMapped: true });
+  assert.deepEqual(resolveTtsVoice("fable"), { voice: "shimmer", voiceRequested: "fable", voiceMapped: true });
   assert.deepEqual(resolveTtsVoice("onyx"), { voice: "cedar", voiceRequested: "onyx", voiceMapped: true });
   assert.deepEqual(resolveTtsVoice("marin"), { voice: "marin", voiceRequested: "marin", voiceMapped: false });
   assert.deepEqual(resolveTtsVoice("shimmer"), { voice: "shimmer", voiceRequested: "shimmer", voiceMapped: false });
-  assert.deepEqual(resolveTtsVoice(undefined), { voice: "marin", voiceRequested: "marin", voiceMapped: false });
+  assert.deepEqual(resolveTtsVoice(undefined), { voice: "shimmer", voiceRequested: "shimmer", voiceMapped: false });
   assert.equal(resolveTtsVoice("not-a-voice"), null);
 });
 
 test("voice mapping is case-insensitive", () => {
-  assert.equal(resolveTtsVoice("NOVA").voice, "marin");
+  assert.equal(resolveTtsVoice("NOVA").voice, "shimmer");
   assert.equal(resolveTtsVoice("Marin").voice, "marin");
 });
 
@@ -231,12 +231,12 @@ test("validation: missing text, text over 4000 chars, unknown voice, bad instruc
 
 // --- Endpoint: happy path and mapping ---------------------------------------
 
-test("default voice is marin and the response is WAV with the realtime model", async () => {
+test("default voice is shimmer and the response is WAV with the realtime model", async () => {
   const r = await post("/v1/tts", { text: "Hello from LBC AI" });
   assert.equal(r.status, 200);
   assert.equal(r.body.format, "wav");
-  assert.equal(r.body.voice, "marin");
-  assert.equal(r.body.voice_requested, "marin");
+  assert.equal(r.body.voice, "shimmer");
+  assert.equal(r.body.voice_requested, "shimmer");
   assert.equal(r.body.voice_mapped, false);
   assert.equal(r.body.model, "gpt-realtime-2.1-mini");
   assert.equal(wavPcmLength(r.body.audio_base64), 4800);
@@ -246,7 +246,7 @@ test("default voice is marin and the response is WAV with the realtime model", a
   assert.match(socket.url, /^wss:\/\/api\.openai\.com\/v1\/realtime\?model=gpt-realtime-2\.1-mini$/);
   assert.equal(socket.options.headers.authorization, "Bearer test-openai-key");
   const sessionUpdate = socket.sent.find((m) => m.type === "session.update");
-  assert.equal(sessionUpdate.session.audio.output.voice, "marin");
+  assert.equal(sessionUpdate.session.audio.output.voice, "shimmer");
   assert.deepEqual(sessionUpdate.session.output_modalities, ["audio"]);
   assert.equal(sessionUpdate.session.reasoning.effort, "minimal");
   assert.match(sessionUpdate.session.instructions, /warm, natural conversation/);
@@ -257,17 +257,17 @@ test("default voice is marin and the response is WAV with the realtime model", a
   assert.equal(envelope.require_repeat_verbatim, true);
 });
 
-test("old voice nova maps to marin and the response says so", async () => {
+test("old voice nova maps to shimmer and the response says so", async () => {
   const r = await post("/v1/tts", { text: "Hello from LBC AI", voice: "nova" });
   assert.equal(r.status, 200);
-  assert.equal(r.body.voice, "marin");
+  assert.equal(r.body.voice, "shimmer");
   assert.equal(r.body.voice_requested, "nova");
   assert.equal(r.body.voice_mapped, true);
   const socket = MockRealtimeSocket.instances[0];
   const sessionUpdate = socket.sent.find((m) => m.type === "session.update");
-  assert.equal(sessionUpdate.session.audio.output.voice, "marin");
-  // The marin character (ex-nova wording) is used, not the nova one.
-  assert.match(sessionUpdate.session.instructions, /a smile in your voice/);
+  assert.equal(sessionUpdate.session.audio.output.voice, "shimmer");
+  // The shimmer character is used for the mapped nova request.
+  assert.match(sessionUpdate.session.instructions, /intimate and soothing/);
 });
 
 test("old voice onyx maps to cedar", async () => {

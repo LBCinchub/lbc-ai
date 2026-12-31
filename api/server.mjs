@@ -101,8 +101,9 @@ const HUMAN_TTS_BASE =
 
 // Slight per-voice character tuning on top of the human base. Voices not
 // listed here (alloy, ballad, sage, verse) use the neutral fallback.
-// marin carries the old nova wording (closest character match to the old
-// default voice); cedar carries the old onyx wording.
+// shimmer is the owner-picked default (Dec 30, 2026) and carries the old
+// nova role; marin keeps its warm, friendly wording; cedar carries the old
+// onyx wording.
 const TTS_VOICE_CHARACTER = {
   marin: "Voice character: warm, friendly feminine tone; a smile in your voice, bright but never shrill or salesy.",
   coral: "Voice character: bright, cheerful feminine tone; upbeat and expressive, with lively but natural energy.",
@@ -373,7 +374,7 @@ const server = http.createServer(async (req, res) => {
       // 400ing, so existing callers and saved voice prefs keep working.
       const resolved = resolveTtsVoice(body.voice);
       if (!resolved) {
-        return json(res, 400, { error: `voice must be one of: ${[...REALTIME_TTS_VOICES].join(", ")} (nova, fable and onyx are mapped automatically to marin, marin and cedar)` });
+        return json(res, 400, { error: `voice must be one of: ${[...REALTIME_TTS_VOICES].join(", ")} (nova, fable and onyx are mapped automatically to shimmer, shimmer and cedar)` });
       }
       if (body.instructions !== undefined && typeof body.instructions !== "string") {
         return json(res, 400, { error: "instructions must be a string" });
