@@ -238,6 +238,128 @@ test("createLiveSession: non-JSON upstream body is kept as the error detail and 
   assert.ok(logged[0].includes("platform error page"), "log line carries the body snippet");
 });
 
+// --- Round 2: the Dec 30 invalid_offer / empty-SDP failure ---------------
+//
+// Vercel logs for the failing production mint showed OpenAI returning
+// 400 invalid_offer — "Failed to parse offer: failed to unmarshal SDP:
+// EOF" — i.e. the offer OpenAI received was unparseable, while every
+// validator in the chain had passed it on two substring checks. The
+// outbound shape below is pinned to OpenAI's WebRTC guide (server
+// posts JSON containing `session` and `transport: { type: "webrtc",
+// sdp }`); the malformed-offer tests pin the structural validation
+// that now rejects truncated / line-flattened / escape-encoded offers
+// here instead of forwarding them into a bare 502.
+
+// A realistic Chrome-style offer: session section, ICE credentials,
+// DTLS fingerprint, candidates — the shape a browser actually sends.
+const FULL_OFFER_SDP = [
+  "v=0",
+  "o=- 4611733050430602919 2 IN IP4 127.0.0.1",
+  "s=-",
+  "t=0 0",
+  "a=group:BUNDLE 0",
+  "a=extmap-allow-mixed",
+  "a=msid-semantic: WMS stream1",
+  "m=audio 9 UDP/TLS/RTP/SAVPF 111 63 103 104 9 0 8 106 105 13 110 112 113 126",
+  "c=IN IP4 0.0.0.0",
+  "a=rtcp:9 IN IP4 0.0.0.0",
+  "a=ice-ufrag:AbCd",
+  "a=ice-pwd:abcdefghijklmnopqrstuv",
+  "a=ice-options:trickle",
+  "a=fingerprint:sha-256 00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF",
+  "a=setup:actpass",
+  "a=mid:0",
+  "a=sendrecv",
+  "a=rtcp-mux",
+  "a=ssrc:1234567890 cname:stream1",
+  "a=candidate:1 1 udp 2113937151 192.168.1.10 53407 typ host generation 0 network-cost 999",
+  "a=end-of-candidates",
+].join("\r\n");
+
+test("createLiveSession: outbound body is exactly the documented shape, SDP byte-identical", async () => {
+  const fetchImpl = mockFetch(async (url, options) => {
+    assert.equal(url, "https://api.openai.com/v1/live/sessions");
+    assert.equal(options.method, "POST");
+    assert.equal(options.headers["content-type"], "application/json");
+    const body = JSON.parse(options.body);
+    // The documented top level is exactly { session, transport }.
+    assert.deepEqual(Object.keys(body).sort(), ["session", "transport"]);
+    // The offer rides as the raw string in transport.sdp — not nested,
+    // not encoded, not trimmed of anything but outer whitespace.
+    assert.deepEqual(body.transport, { type: "webrtc", sdp: FULL_OFFER_SDP });
+    assert.equal(body.session.model, LIVE_MODEL);
+    assert.deepEqual(body.session.delegation, { type: "client" });
+    assert.equal(body.session.audio.output.voice, "marin");
+    return okJson(upstreamSession(), 201);
+  });
+  const out = await createLiveSession({
+    sdp: FULL_OFFER_SDP,
+    apiKey: "test-openai-key",
+    fetchImpl,
+  });
+  assert.equal(out.sessionId, "sess_test123");
+  assert.equal(fetchImpl.calls.length, 1);
+});
+
+test("createLiveSession: malformed offers are rejected before any upstream call", async () => {
+  const cases = {
+    // Line breaks flattened into literal "\r\n" escape sequences
+    // (double-encoded): passes the old substring checks, reads to
+    // OpenAI's parser as one line that runs into EOF.
+    escaped: FULL_OFFER_SDP.split("\r\n").join("\\r\\n"),
+    // Line breaks replaced by spaces: same one-line collapse.
+    flattened: FULL_OFFER_SDP.split("\r\n").join(" "),
+    // Truncated right after the media line: no attributes follow it.
+    truncated: OFFER_SDP.split("\r\n").slice(0, 6).join("\r\n"),
+    // A session line cut out of the middle.
+    missingSessionLine: FULL_OFFER_SDP.split("\r\n").filter((l) => !l.startsWith("t=")).join("\r\n"),
+  };
+  for (const [name, sdp] of Object.entries(cases)) {
+    const fetchImpl = mockFetch(async () => {
+      throw new Error("upstream must not be called for a malformed offer");
+    });
+    await assert.rejects(
+      createLiveSession({ sdp, apiKey: "k", fetchImpl }),
+      (e) => e instanceof LiveSessionError && e.code === "invalid_sdp",
+      `case ${name} must be invalid_sdp`,
+    );
+    assert.equal(fetchImpl.calls.length, 0, `case ${name} must not reach OpenAI`);
+  }
+});
+
+test("createLiveSession: upstream invalid_offer keeps OpenAI's text and logs the SDP shape", async () => {
+  const openAiError = {
+    error: {
+      message: "Failed to parse offer: failed to unmarshal SDP: EOF",
+      type: "invalid_request_error",
+      code: "invalid_offer",
+    },
+  };
+  const fetchImpl = mockFetch(async () => okJson(openAiError, 400));
+  const logged = [];
+  const realError = console.error;
+  console.error = (...args) => logged.push(args.join(" "));
+  try {
+    await assert.rejects(
+      createLiveSession({ sdp: FULL_OFFER_SDP, apiKey: "k", fetchImpl }),
+      (e) => {
+        assert.equal(e.code, "upstream_error");
+        assert.equal(e.details?.status, 400);
+        assert.ok(e.message.includes("failed to unmarshal SDP: EOF"));
+        return true;
+      },
+    );
+  } finally {
+    console.error = realError;
+  }
+  assert.equal(logged.length, 1);
+  assert.ok(logged[0].includes("invalid_offer") || logged[0].includes("unmarshal"), "log carries OpenAI's body");
+  assert.ok(
+    logged[0].includes(`[sdp shape: ${FULL_OFFER_SDP.length} chars, 21 lines, crlf=yes]`),
+    "log carries the forwarded offer's shape so the next failure is diagnosable",
+  );
+});
+
 // --- POST /v1/live/session (live server, mocked upstream) -----------------
 
 let baseUrl;
@@ -266,6 +388,14 @@ test("route: missing auth is 401, bad sdp is 400", async () => {
   const badSdp = await postLiveSession({ sdp: "nope" });
   assert.equal(badSdp.status, 400);
   assert.match(badSdp.data.error, /sdp/i);
+});
+
+test("route: escape-encoded sdp is a 400 invalid_sdp, not a 502", async () => {
+  const escaped = FULL_OFFER_SDP.split("\r\n").join("\\r\\n");
+  const res = await postLiveSession({ sdp: escaped });
+  assert.equal(res.status, 400);
+  assert.equal(res.data.code, "invalid_sdp");
+  assert.match(res.data.error, /encoded/);
 });
 
 test("route: malformed JSON body still returns JSON {error, code}, never HTML", async () => {
