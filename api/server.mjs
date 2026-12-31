@@ -503,8 +503,15 @@ const server = http.createServer(async (req, res) => {
           ...(error.details?.status ? { upstream_status: error.details.status } : {}),
         });
       }
-      const tooLarge = error.message === "request too large";
-      return json(res, tooLarge ? 413 : 502, { error: tooLarge ? "request too large" : upstreamError(null, "live session request failed") });
+      // ANY other throw (bad JSON body, a bug in the mint path, …) still
+      // returns JSON { error, code } — never an unhandled rejection or an
+      // HTML error page, which the Base44 proxy would flatten into a
+      // bare, undiagnosable 502.
+      const tooLarge = error?.message === "request too large";
+      return json(res, tooLarge ? 413 : 502, {
+        error: tooLarge ? "request too large" : upstreamError(null, "live session request failed"),
+        code: tooLarge ? "request_too_large" : "internal_error",
+      });
     }
   }
 
