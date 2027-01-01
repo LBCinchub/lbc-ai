@@ -1,6 +1,8 @@
 import http from 'node:http';
 import { AgentComputer, isAuthorized } from './core.mjs';
 import { PlaywrightAdapter } from './browser.mjs';
+import { createFetcher } from './fetch.mjs';
+const fetcher=createFetcher();
 
 const PORT=Number(process.env.PORT||8080);
 const KEY=(process.env.LBC_API_KEY||'').trim();
@@ -30,6 +32,13 @@ const server=http.createServer(async(req,res)=>{
       if(req.method==='POST'&&task[2]==='/cancel'){const t=computer.cancel(task[1],owner);
         return t?send(res,200,t):send(res,404,{error:'not found'});}
     }
+    // Fetch layer (Firecrawl-shaped): scrape / crawl / map -> clean Markdown.
+    if(req.method==='POST'&&url.pathname==='/v1/fetch/scrape'){const b=await body(req);
+      return send(res,200,await fetcher.scrape(b.url));}
+    if(req.method==='POST'&&url.pathname==='/v1/fetch/map'){const b=await body(req);
+      return send(res,200,await fetcher.map(b.url));}
+    if(req.method==='POST'&&url.pathname==='/v1/fetch/crawl'){const b=await body(req);
+      return send(res,200,await fetcher.crawl(b.url,{maxPages:b.maxPages}));}
     return send(res,404,{error:'not found'});
   }catch(e){ return send(res,e.status||400,{error:String(e.message||e).slice(0,300)}); }
 });
