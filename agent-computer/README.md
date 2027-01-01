@@ -13,6 +13,10 @@ real websites from lbchub.site chat — without the user's Chrome or extension.
 - `GET /v1/tasks/:id` — status `queued|running|waiting_approval|done|blocked|failed|cancelled`, logs, results
 - `POST /v1/tasks/:id/approve` `{approved:true|false}`
 - `POST /v1/tasks/:id/cancel`
+- Fetch layer (Firecrawl-shaped, same auth): `POST /v1/fetch/scrape` `{url}` → `{url,status,title,markdown}`;
+  `POST /v1/fetch/map` `{url}` → site URLs from sitemap (or homepage links);
+  `POST /v1/fetch/crawl` `{url, maxPages}` → same-origin pages as clean Markdown.
+  Same SSRF guard as the browser actions; redirects re-validated per hop.
 
 Safety: fails closed without `LBC_API_KEY`; owner-isolated sessions/tasks;
 submit/login/purchase/pay/send/delete steps pause as `waiting_approval` until
@@ -48,4 +52,5 @@ Keep Vercel for lbc-ai-api; run the agent computer on A or B.
 - Headless only: no live view stream yet — screenshot + read text + logs.
 - Some sites block bots/CAPTCHA; login sessions are per-session, not saved profiles.
 - SSRF guard blocks private IPs/hostnames; production should also use egress firewall/DNS filtering.
+- The fetch layer reads raw HTML: JS-heavy single-page apps return little text there — use a browser session (`open` + `read`) for those pages.
 - Natural-language → steps planning lives in the app/agent, this service executes steps.
